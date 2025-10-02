@@ -1,5 +1,5 @@
 from pydantic import BaseModel, Field
-from typing import Optional
+from typing import Optional, Dict
 
 class ComponentInput(BaseModel):
     """Define las características de un único componente de biomasa."""
@@ -23,8 +23,18 @@ class ComponentDetail(BaseModel):
     tonelaje: float
     porcentaje: float
 
+class OptimalSuggestion(BaseModel):
+    """
+    Define la estructura para la mezcla óptima sugerida.
+    """
+    energia_predicha_kwh: float = Field(..., description="Energía que generaría la mezcla optimizada.")
+    composicion: Dict[str, ComponentDetail] = Field(..., description="Composición detallada de la mezcla optimizada.")
+
 class PredictionOutput(BaseModel):
-    """Define la estructura detallada de la respuesta."""
+    """
+    Define la respuesta de la predicción, que ahora incluye una sugerencia opcional.
+    """
     energia_predicha_kwh: float
     total_biomasa_ton: float
-    composicion: dict[str, ComponentDetail]
+    composicion: Dict[str, ComponentDetail]
+    sugerencia_optima: Optional[OptimalSuggestion] = Field(None, description="Una mezcla alternativa sugerida para maximizar la energía con el mismo tonelaje total.")

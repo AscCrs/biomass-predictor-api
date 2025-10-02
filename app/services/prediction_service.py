@@ -1,9 +1,12 @@
+import numpy as np
 import pandas as pd
 from io import StringIO
 from typing import List
 from fastapi import UploadFile
+from scipy.optimize import minimize, LinearConstraint
 from joblib import load
-from app.schemas.prediction import PredictionInput, ComponentInput, PredictionOutput, ComponentDetail
+from app.schemas.prediction import PredictionInput, PredictionOutput, ComponentDetail, OptimalSuggestion, ComponentInput
+from app.services.optimization_service import VALORES_PROMEDIO, COMPONENTES
 
 try:
     model = load("models/modelo_lasso.joblib")
@@ -60,14 +63,52 @@ def get_energy_prediction(payload: PredictionInput) -> PredictionOutput:
     
     input_df = pd.DataFrame([input_dict]).reindex(columns=model_columns, fill_value=0)
 
-    # 3. Realizar la predicción
-    prediction = model.predict(input_df)
+    energia_actual = model.predict(input_df)[0]
+    
+    composicion_actual = {comp: ComponentDetail(tonelaje=getattr(payload, comp).tonelaje, porcentaje=round((getattr(payload, comp).tonelaje / total_tonelaje) * 100, 2)) for comp in COMPONENTES}
+
+    def objective_function_maximize(x):
+        """Función a minimizar: energía negativa (así maximizamos la positiva)."""
+        input_dict_opt = {
+            **{f"{comp}_ton": val for comp, val in zip(COMPONENTES, x)},
+            **VALORES_PROMEDIO,
+            "total_biomass_ton": np.sum(x)
+        }
+        input_df_opt = pd.DataFrame([input_dict_opt]).reindex(columns=model_columns, fill_value=0)
+        predicted_energy = model.predict(input_df_opt)[0]
+        return -predicted_energy # Minimizamos el negativo para maximizar
+
+    # Restricción: la suma de los nuevos tonelajes debe ser IGUAL al total original
+    constraint = LinearConstraint(np.ones(len(COMPONENTES)), lb=[total_tonelaje], ub=[total_tonelaje])
+    
+    # Límites: cada componente debe ser >= 0
+    bounds = [(0, None)] * len(COMPONENTES)
+    
+    initial_guess = [total_tonelaje / len(COMPONENTES)] * len(COMPONENTES)
+    
+    # Ejecutar optimizador
+    result = minimize(objective_function_maximize, initial_guess, method='SLSQP', bounds=bounds, constraints=[constraint])
+
+    sugerencia = None
+    if result.success:
+        energia_sugerida = -result.fun # Convertir de nuevo a positivo
+        
+        # Solo mostrar la sugerencia si mejora la energía actual en más de un 1%
+        if energia_sugerida > (energia_actual * 1.01):
+            mezcla_sugerida_ton = {comp: round(val, 2) for comp, val in zip(COMPONENTES, result.x)}
+            composicion_sugerida = {comp: ComponentDetail(tonelaje=ton, porcentaje=round((ton / total_tonelaje) * 100, 2)) for comp, ton in mezcla_sugerida_ton.items()}
+            
+            sugerencia = OptimalSuggestion(
+                energia_predicha_kwh=round(energia_sugerida, 2),
+                composicion=composicion_sugerida
+            )
 
     # 4. Construir y devolver la respuesta
     return PredictionOutput(
-        energia_predicha_kwh=round(prediction[0], 2),
+        energia_predicha_kwh=round(energia_actual, 2),
         total_biomasa_ton=total_tonelaje,
-        composicion=composicion
+        composicion=composicion_actual,
+        sugerencia_optima=sugerencia
     )
 
 async def get_batch_predictions(file: UploadFile) -> List[PredictionOutput]:
